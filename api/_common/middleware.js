@@ -1,4 +1,5 @@
 import { bracketIPv6 } from './parse-target.js';
+import { assertSafeUrl, installSsrfGuards } from './ssrf.js';
 
 const normalizeUrl = (url) => {
   const withScheme = url.startsWith('http') ? url : `https://${url}`;
@@ -10,7 +11,7 @@ const TIMEOUT = parseInt(process.env.PUBLIC_API_TIMEOUT_LIMIT || '40000', 10);
 // If present, set CORS allowed origins for responses
 const ALLOWED_ORIGINS = process.env.API_CORS_ORIGIN || '*';
 
-// Disable everything :( Setting this env var will turn off the instance, and show message
+// Disable everything :( Setting this env var will turn off the instance and show a message
 const DISABLE_EVERYTHING = !!process.env.VITE_DISABLE_EVERYTHING;
 
 // Set the platform currently being used
@@ -49,6 +50,8 @@ const disabledMsg =
 
 // A middleware function used by all API routes on all platforms
 const commonMiddleware = (handler) => {
+  installSsrfGuards();
+
   // Create a timeout promise, to throw an error if a request takes too long
   const createTimeoutPromise = (timeoutMs) => {
     return new Promise((_, reject) => {
@@ -71,7 +74,12 @@ const commonMiddleware = (handler) => {
       return response.status(500).json({ error: 'No URL specified' });
     }
 
-    const url = normalizeUrl(rawUrl);
+    let url = normalizeUrl(rawUrl);
+    try {
+      url = await assertSafeUrl(url);
+    } catch (error) {
+      return response.status(400).json({ error: error.message });
+    }
 
     try {
       const result = await Promise.race([handler(url, request), createTimeoutPromise(TIMEOUT)]);
@@ -95,7 +103,13 @@ const commonMiddleware = (handler) => {
       return { statusCode: 500, body: JSON.stringify({ error: 'No URL specified' }), headers };
     }
 
-    const url = normalizeUrl(rawUrl);
+    let url = normalizeUrl(rawUrl);
+    try {
+      url = await assertSafeUrl(url);
+    } catch (error) {
+      return { statusCode: 400, body: JSON.stringify({ error: error.message }), headers };
+    }
+
     try {
       const result = await Promise.race([
         handler(url, event, context),
